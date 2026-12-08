@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "model-router"
+version = "0.1.0"
+description = "Route prompts to OpenAI models using the Decisions API"
+requires-python = ">=3.11"
+dependencies = ["openai>=3.66.0"]
+
+[project.scripts]
+model-router = "model_router.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
