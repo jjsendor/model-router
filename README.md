@@ -1,17 +1,20 @@
 # model-router
-A simple model router using OpenAI’s Decisions API.
+A simple model router that selects an OpenAI response model for each prompt.
 
 ## Routing flow
 
-The router sends each prompt to `POST /v1/decisions` using `gpt-6-luna`
-and a named `choice` question. The choices are `gpt-6.2-astra` for complex
-reasoning, `gpt-6.2-sol` for general use, and `gpt-6-luna` for cost-sensitive
-workloads. The decision response's `answers` entry named `response_model`
-contains the selected model ID in its `choice` field.
+By default, the router sends each prompt to OpenAI Decisions at
+`POST /v1/decisions`, using `gpt-6-luna` and a named `choice` question. You can
+instead select a model with TypeSafe Jev using `--decision-provider typesafe`.
+Both providers choose from the same OpenAI response models: `gpt-6.2-astra`
+for complex reasoning, `gpt-6.2-sol` for general use, and `gpt-6-luna` for
+cost-sensitive workloads.
 
-The same prompt is then sent to `POST /v1/responses` with that model ID. Both
-requests use bearer authentication from `OPENAI_API_KEY`. The CLI returns the
-selected model ID and generated response together.
+The same prompt is then sent to OpenAI Responses at `POST /v1/responses` with
+the selected model ID. OpenAI response generation always requires
+`OPENAI_API_KEY`. OpenAI Decisions also uses that key; TypeSafe Jev selection
+requires `TYPESAFE_API_KEY`. No automatic provider fallback is performed.
+The CLI returns the selected model ID and generated response together.
 
 ## Install and run
 
@@ -22,12 +25,25 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -e .
 ```
 
-Set your OpenAI API key and pass a prompt to the CLI:
+Set your OpenAI API key and pass a prompt to use the default OpenAI Decisions
+provider:
 
 ```sh
 export OPENAI_API_KEY="your-api-key"
 .venv/bin/model-router "Explain a database index in one sentence."
 ```
+
+To select the model with TypeSafe Jev, set its API key as well and choose the
+provider explicitly:
+
+```sh
+export TYPESAFE_API_KEY="your-typesafe-api-key"
+.venv/bin/model-router --decision-provider typesafe \
+  "Explain a database index in one sentence."
+```
+
+The `--decision-provider` option accepts `openai` or `typesafe` and defaults to
+`openai`.
 
 The CLI writes one JSON object to stdout:
 

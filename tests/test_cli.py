@@ -16,7 +16,7 @@ from model_router.router import (
 
 class CliTests(unittest.TestCase):
     @patch("model_router.cli.route_prompt")
-    def test_cli_accepts_prompt_and_prints_model_with_response(self, route_prompt):
+    def test_cli_defaults_to_openai_decisions(self, route_prompt):
         route_prompt.return_value = RouteResult(
             model="gpt-6.2-sol",
             response="Hello!",
@@ -27,11 +27,46 @@ class CliTests(unittest.TestCase):
             exit_code = main(["Say hello"])
 
         self.assertEqual(exit_code, 0)
-        route_prompt.assert_called_once_with("Say hello")
+        route_prompt.assert_called_once_with("Say hello", decision_provider="openai")
         self.assertEqual(
             json.loads(output.getvalue()),
             {"model": "gpt-6.2-sol", "response": "Hello!"},
         )
+
+    def test_cli_accepts_both_decision_providers(self):
+        for provider in ("openai", "typesafe"):
+            with self.subTest(provider=provider):
+                with patch("model_router.cli.route_prompt") as route_prompt:
+                    route_prompt.return_value = RouteResult(
+                        model="gpt-6.2-sol",
+                        response="Hello!",
+                    )
+
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        exit_code = main(
+                            [
+                                "--decision-provider",
+                                provider,
+                                "Say hello",
+                            ]
+                        )
+
+                self.assertEqual(exit_code, 0)
+                route_prompt.assert_called_once_with(
+                    "Say hello",
+                    decision_provider=provider,
+                )
+
+    def test_cli_rejects_unsupported_decision_provider(self):
+        error_output = io.StringIO()
+        with patch("model_router.cli.route_prompt") as route_prompt:
+            with contextlib.redirect_stderr(error_output):
+                with self.assertRaises(SystemExit) as exit_error:
+                    main(["--decision-provider", "anthropic", "Say hello"])
+
+        self.assertEqual(exit_error.exception.code, 2)
+        self.assertIn("invalid choice", error_output.getvalue())
+        route_prompt.assert_not_called()
 
     @patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"})
     def test_client_reads_api_key_from_environment(self):
