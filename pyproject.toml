@@ -7,7 +7,7 @@ name = "model-router"
 version = "0.1.0"
 description = "Route prompts to OpenAI models using the Decisions API"
 requires-python = ">=3.11"
-dependencies = ["openai>=3.66.0"]
+dependencies = ["openai>=3.66.0", "typesafe-sdk>=0.7.6"]
 
 [project.scripts]
 model-router = "model_router.cli:main"
