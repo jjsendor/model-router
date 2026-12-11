@@ -205,14 +205,14 @@ class ResponseGenerationError(RuntimeError):
     pass
 
 
-def route_prompt(
+def select_model_for_prompt(
     prompt: str,
     client: OpenAI | None = None,
     *,
     decision_provider: str = "openai",
     typesafe_client_factory=create_typesafe_client,
     clef_http_request: Callable[[urllib.request.Request, float], bytes] | None = None,
-) -> RouteResult:
+) -> str:
     try:
         client = client or create_client()
     except OpenAIError as error:
@@ -232,6 +232,30 @@ def route_prompt(
         raise ModelSelectionError(
             f"Unsupported decision provider: {decision_provider}"
         )
+
+    return model
+
+
+def route_prompt(
+    prompt: str,
+    client: OpenAI | None = None,
+    *,
+    decision_provider: str = "openai",
+    typesafe_client_factory=create_typesafe_client,
+    clef_http_request: Callable[[urllib.request.Request, float], bytes] | None = None,
+) -> RouteResult:
+    try:
+        client = client or create_client()
+    except OpenAIError as error:
+        raise ModelSelectionError(f"OpenAI client setup failed: {error}") from error
+
+    model = select_model_for_prompt(
+        prompt,
+        client,
+        decision_provider=decision_provider,
+        typesafe_client_factory=typesafe_client_factory,
+        clef_http_request=clef_http_request,
+    )
 
     try:
         response = client.responses.create(model=model, input=prompt)

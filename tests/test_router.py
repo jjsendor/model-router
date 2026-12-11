@@ -16,6 +16,7 @@ from model_router.router import (
     RouteResult,
     route_prompt,
     select_model,
+    select_model_for_prompt,
     select_model_with_clef,
     select_model_with_typesafe,
 )
@@ -54,6 +55,24 @@ class ModelSelectionTests(unittest.TestCase):
                 }
             ],
         )
+
+    def test_select_model_for_prompt_returns_model_without_generating_response(self):
+        client = Mock()
+        client.decisions.create.return_value = SimpleNamespace(
+            answers=[
+                SimpleNamespace(
+                    name="response_model",
+                    type="choice",
+                    choice="gpt-6.2-sol",
+                )
+            ]
+        )
+
+        model = select_model_for_prompt("Explain a database index", client)
+
+        self.assertEqual(model, "gpt-6.2-sol")
+        client.decisions.create.assert_called_once()
+        client.responses.create.assert_not_called()
 
     def test_route_generates_with_selected_model_and_returns_both_values(self):
         client = Mock()
