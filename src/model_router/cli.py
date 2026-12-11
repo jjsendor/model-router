@@ -10,7 +10,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("prompt", help="Prompt to route and answer")
     parser.add_argument(
         "--decision-provider",
-        choices=("openai", "typesafe"),
+        choices=("openai", "typesafe", "clef"),
         default="openai",
         help="Provider used to select the OpenAI response model (default: openai)",
     )

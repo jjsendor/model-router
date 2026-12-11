@@ -1,10 +1,16 @@
+import json
+import os
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
+from typing import Callable
 
 from openai import OpenAI, OpenAIError
 from typesafe_sdk import Choice, TypeSafeClient, TypeSafeError
 
 
 DECISION_MODEL = "gpt-6-luna"
+CLEF_MODEL = "@cf/cloudflare/clef"
 MODEL_CHOICES = (
     {
         "value": "gpt-6.2-astra",
@@ -101,6 +107,100 @@ def select_model_with_typesafe(prompt: str, client: TypeSafeClient) -> str:
     return answer.choice
 
 
+def _urlopen_bytes(request: urllib.request.Request, timeout: float) -> bytes:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return response.read()
+
+
+def select_model_with_clef(
+    prompt: str,
+    http_request: Callable[[urllib.request.Request, float], bytes] | None = None,
+) -> str:
+    account_id = os.environ.get("CLOUDFLARE_ACCOUNT_ID")
+    auth_token = os.environ.get("CLOUDFLARE_AUTH_TOKEN")
+    missing_credentials = [
+        name
+        for name, value in (
+            ("CLOUDFLARE_ACCOUNT_ID", account_id),
+            ("CLOUDFLARE_AUTH_TOKEN", auth_token),
+        )
+        if not value
+    ]
+    if missing_credentials:
+        raise ModelSelectionError(
+            "Cloudflare Clef requires " + " and ".join(missing_credentials) + "."
+        )
+
+    url = (
+        "https://api.cloudflare.com/client/v4/accounts/"
+        f"{account_id}/ai/run/{CLEF_MODEL}"
+    )
+    payload = {
+        "model": "clef",
+        "state": prompt,
+        "questions": {
+            "response_model": {
+                "type": "choice",
+                "instructions": (
+                    "Choose the best OpenAI response model for this prompt. Use "
+                    "Astra for complex reasoning or coding, Sol for general-purpose "
+                    "work, and Luna for cost-sensitive or high-volume work."
+                ),
+                "criteria": {
+                    choice["value"]: choice["description"]
+                    for choice in MODEL_CHOICES
+                },
+            }
+        },
+    }
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {auth_token}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+
+    try:
+        response_body = (http_request or _urlopen_bytes)(request, 30)
+    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        raise ModelSelectionError(f"Cloudflare Clef request failed: {error}") from error
+
+    try:
+        response_data = json.loads(response_body)
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise ModelSelectionError(
+            "Cloudflare Clef returned an invalid JSON response."
+        ) from error
+
+    if not isinstance(response_data, dict):
+        raise ModelSelectionError("Cloudflare Clef returned an invalid response.")
+    if response_data.get("success") is False:
+        errors = response_data.get("errors")
+        messages = [
+            item["message"]
+            for item in errors or []
+            if isinstance(item, dict) and isinstance(item.get("message"), str)
+        ]
+        detail = "; ".join(messages) or "the request was unsuccessful"
+        raise ModelSelectionError(f"Cloudflare Clef request failed: {detail}")
+
+    result = response_data.get("result", response_data)
+    answers = result.get("answers") if isinstance(result, dict) else None
+    answer = answers.get("response_model") if isinstance(answers, dict) else None
+    if (
+        not isinstance(answer, dict)
+        or answer.get("type") != "choice"
+        or not isinstance(answer.get("choice"), str)
+    ):
+        raise ModelSelectionError("Cloudflare Clef did not return a model choice.")
+    if answer["choice"] not in AVAILABLE_MODELS:
+        raise ModelSelectionError("Cloudflare Clef returned an unavailable model.")
+    return answer["choice"]
+
+
 class ResponseGenerationError(RuntimeError):
     pass
 
@@ -111,6 +211,7 @@ def route_prompt(
     *,
     decision_provider: str = "openai",
     typesafe_client_factory=create_typesafe_client,
+    clef_http_request: Callable[[urllib.request.Request, float], bytes] | None = None,
 ) -> RouteResult:
     try:
         client = client or create_client()
@@ -125,6 +226,8 @@ def route_prompt(
                 model = select_model_with_typesafe(prompt, typesafe_client)
         except TypeSafeError as error:
             raise ModelSelectionError(f"TypeSafe Jev request failed: {error}") from error
+    elif decision_provider == "clef":
+        model = select_model_with_clef(prompt, clef_http_request)
     else:
         raise ModelSelectionError(
             f"Unsupported decision provider: {decision_provider}"

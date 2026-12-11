@@ -1,5 +1,7 @@
 from contextlib import nullcontext
+import json
 import os
+import urllib.error
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -14,6 +16,7 @@ from model_router.router import (
     RouteResult,
     route_prompt,
     select_model,
+    select_model_with_clef,
     select_model_with_typesafe,
 )
 from openai import OpenAIError
@@ -248,6 +251,204 @@ class ModelSelectionTests(unittest.TestCase):
             model="gpt-6.2-sol",
             input="Explain a database index",
         )
+
+
+class ClefSelectionTests(unittest.TestCase):
+    def setUp(self):
+        self.environment = patch.dict(
+            os.environ,
+            {
+                "CLOUDFLARE_ACCOUNT_ID": "account-id",
+                "CLOUDFLARE_AUTH_TOKEN": "cloudflare-token",
+            },
+            clear=True,
+        )
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
+    def test_select_model_submits_prompt_and_choices_to_cloudflare(self):
+        http_request = Mock(
+            return_value=json.dumps(
+                {
+                    "success": True,
+                    "result": {
+                        "model": "clef",
+                        "answers": {
+                            "response_model": {
+                                "type": "choice",
+                                "choice": "gpt-6.2-astra",
+                                "probabilities": {"gpt-6.2-astra": 1.0},
+                                "confidence": 1.0,
+                            }
+                        },
+                        "usage": {"input_tokens": 10, "output_tokens": 0},
+                    },
+                }
+            ).encode("utf-8")
+        )
+
+        model = select_model_with_clef(
+            "Explain a database index",
+            http_request=http_request,
+        )
+
+        self.assertEqual(model, "gpt-6.2-astra")
+        http_request.assert_called_once()
+        request, timeout = http_request.call_args.args
+        self.assertEqual(
+            request.full_url,
+            "https://api.cloudflare.com/client/v4/accounts/account-id/ai/run/"
+            "@cf/cloudflare/clef",
+        )
+        self.assertEqual(request.method, "POST")
+        self.assertEqual(request.headers["Authorization"], "Bearer cloudflare-token")
+        self.assertEqual(request.headers["Content-type"], "application/json")
+        self.assertEqual(timeout, 30)
+
+        payload = json.loads(request.data)
+        self.assertEqual(payload["model"], "clef")
+        self.assertEqual(payload["state"], "Explain a database index")
+        question = payload["questions"]["response_model"]
+        self.assertEqual(question["type"], "choice")
+        self.assertEqual(
+            question["criteria"],
+            {choice["value"]: choice["description"] for choice in MODEL_CHOICES},
+        )
+
+    def test_absent_or_unsupported_clef_choice_is_rejected(self):
+        responses = (
+            {"answers": {}},
+            {
+                "answers": {
+                    "response_model": {
+                        "type": "choice",
+                        "choice": "another-model",
+                    }
+                }
+            },
+            {
+                "answers": {
+                    "response_model": {
+                        "type": "score",
+                        "choice": "gpt-6.2-sol",
+                    }
+                }
+            },
+        )
+        for result in responses:
+            with self.subTest(result=result):
+                http_request = Mock(
+                    return_value=json.dumps({"success": True, "result": result}).encode()
+                )
+                with self.assertRaises(ModelSelectionError):
+                    select_model_with_clef("Choose a model", http_request)
+
+    def test_invalid_provider_response_and_transport_errors_are_reported(self):
+        for response, error in (
+            (b"not-json", "invalid JSON"),
+            (json.dumps({"success": False, "errors": [{"message": "unauthorized"}]}).encode(),
+             "unauthorized"),
+        ):
+            with self.subTest(response=response):
+                with self.assertRaisesRegex(ModelSelectionError, error):
+                    select_model_with_clef("Choose a model", Mock(return_value=response))
+
+        with self.assertRaisesRegex(ModelSelectionError, "request failed"):
+            select_model_with_clef(
+                "Choose a model",
+                Mock(side_effect=urllib.error.URLError("service unavailable")),
+            )
+
+    def test_missing_cloudflare_credentials_stop_before_request(self):
+        for environment in (
+            {"CLOUDFLARE_ACCOUNT_ID": "account-id"},
+            {"CLOUDFLARE_AUTH_TOKEN": "cloudflare-token"},
+            {},
+        ):
+            with self.subTest(environment=environment):
+                http_request = Mock()
+                with patch.dict(os.environ, environment, clear=True):
+                    with self.assertRaisesRegex(
+                        ModelSelectionError,
+                        "Cloudflare Clef requires",
+                    ):
+                        select_model_with_clef("Choose a model", http_request)
+                http_request.assert_not_called()
+
+    def test_route_generates_response_with_clef_selected_model(self):
+        openai_client = Mock()
+        openai_client.responses.create.return_value = SimpleNamespace(
+            output_text="An index speeds up lookups.",
+        )
+        http_request = Mock(
+            return_value=json.dumps(
+                {
+                    "success": True,
+                    "result": {
+                        "answers": {
+                            "response_model": {
+                                "type": "choice",
+                                "choice": "gpt-6.2-sol",
+                            }
+                        }
+                    },
+                }
+            ).encode()
+        )
+
+        result = route_prompt(
+            "Explain a database index",
+            openai_client,
+            decision_provider="clef",
+            clef_http_request=http_request,
+        )
+
+        self.assertEqual(
+            result,
+            RouteResult(
+                model="gpt-6.2-sol",
+                response="An index speeds up lookups.",
+            ),
+        )
+        openai_client.decisions.create.assert_not_called()
+        openai_client.responses.create.assert_called_once_with(
+            model="gpt-6.2-sol",
+            input="Explain a database index",
+        )
+
+    def test_route_does_not_generate_or_fall_back_after_clef_failure(self):
+        for response, side_effect in (
+            (
+                json.dumps(
+                    {
+                        "success": True,
+                        "result": {
+                            "answers": {
+                                "response_model": {
+                                    "type": "choice",
+                                    "choice": "unsupported-model",
+                                }
+                            }
+                        },
+                    }
+                ).encode(),
+                None,
+            ),
+            (None, urllib.error.URLError("service unavailable")),
+        ):
+            with self.subTest(side_effect=side_effect):
+                openai_client = Mock()
+                http_request = Mock(return_value=response, side_effect=side_effect)
+                with self.assertRaises(ModelSelectionError):
+                    route_prompt(
+                        "Explain a database index",
+                        openai_client,
+                        decision_provider="clef",
+                        clef_http_request=http_request,
+                    )
+
+                openai_client.decisions.create.assert_not_called()
+                openai_client.responses.create.assert_not_called()
 
 
 if __name__ == "__main__":
