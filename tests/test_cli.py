@@ -33,8 +33,8 @@ class CliTests(unittest.TestCase):
             {"model": "gpt-6.2-sol", "response": "Hello!"},
         )
 
-    def test_cli_accepts_both_decision_providers(self):
-        for provider in ("openai", "typesafe"):
+    def test_cli_accepts_all_decision_providers(self):
+        for provider in ("openai", "typesafe", "clef"):
             with self.subTest(provider=provider):
                 with patch("model_router.cli.route_prompt") as route_prompt:
                     route_prompt.return_value = RouteResult(
