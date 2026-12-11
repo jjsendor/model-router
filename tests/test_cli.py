@@ -57,6 +57,37 @@ class CliTests(unittest.TestCase):
                     decision_provider=provider,
                 )
 
+    def test_cli_decision_only_accepts_all_decision_providers(self):
+        for provider in ("openai", "typesafe", "clef"):
+            with self.subTest(provider=provider):
+                output = io.StringIO()
+                with patch(
+                    "model_router.cli.select_model_for_prompt",
+                    return_value="gpt-6.2-sol",
+                ) as select_model, patch(
+                    "model_router.cli.route_prompt"
+                ) as route_prompt:
+                    with contextlib.redirect_stdout(output):
+                        exit_code = main(
+                            [
+                                "--decision-only",
+                                "--decision-provider",
+                                provider,
+                                "Say hello",
+                            ]
+                        )
+
+                self.assertEqual(exit_code, 0)
+                select_model.assert_called_once_with(
+                    "Say hello",
+                    decision_provider=provider,
+                )
+                route_prompt.assert_not_called()
+                self.assertEqual(
+                    json.loads(output.getvalue()),
+                    {"model": "gpt-6.2-sol"},
+                )
+
     def test_cli_rejects_unsupported_decision_provider(self):
         error_output = io.StringIO()
         with patch("model_router.cli.route_prompt") as route_prompt:
@@ -88,6 +119,22 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(exit_code, 1)
                 self.assertEqual(output.getvalue(), "")
                 self.assertIn(str(error), error_output.getvalue())
+
+    def test_cli_reports_decision_only_selection_failure(self):
+        output = io.StringIO()
+        error_output = io.StringIO()
+        with patch(
+            "model_router.cli.select_model_for_prompt",
+            side_effect=ModelSelectionError("model selection failed"),
+        ), patch("model_router.cli.route_prompt") as route_prompt:
+            with contextlib.redirect_stdout(output):
+                with contextlib.redirect_stderr(error_output):
+                    exit_code = main(["--decision-only", "Say hello"])
+
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(output.getvalue(), "")
+        self.assertIn("model selection failed", error_output.getvalue())
+        route_prompt.assert_not_called()
 
 
 if __name__ == "__main__":

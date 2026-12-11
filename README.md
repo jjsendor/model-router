@@ -58,10 +58,25 @@ export CLOUDFLARE_AUTH_TOKEN="your-cloudflare-api-token"
 The `--decision-provider` option accepts `openai`, `typesafe`, or `clef` and
 defaults to `openai`.
 
-The CLI writes one JSON object to stdout:
+Add `--decision-only` to run model selection without generating a response.
+It can be combined with any `--decision-provider` value:
+
+```sh
+.venv/bin/model-router --decision-only \
+  "Explain a database index in one sentence."
+```
+
+By default, the CLI writes the selected model and generated response as one JSON
+object:
 
 ```json
 {"model":"gpt-6.2-sol","response":"A database index helps the database find rows without scanning the entire table."}
+```
+
+With `--decision-only`, it writes only the selected model:
+
+```json
+{"model":"gpt-6.2-sol"}
 ```
 
 The `model` field is the response model selected for that prompt. Decision or
